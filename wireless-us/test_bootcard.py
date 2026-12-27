@@ -5,7 +5,7 @@
 
 Installs CARD as test_combined.py does (GEM Install or upgrade, trial then
 enabled) and runs the INSTALLED pcm4-bootcard.sh with a host clock hook:
-no card, cards that appear late (0.6.12: watched until 600 s), the log card (three snapshots, privacy,
+no card, cards that appear late (0.6.12: watched until 600 s), the log card (0.7.14: five snapshots to 15 min, privacy,
 20-boot rotation, removal before 3 min, read-only and remounted cards), the
 restore card (read-only, then restore from the installed files, then later
 boots). Outside the restore, nothing under the unit's flash may change.
@@ -151,6 +151,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     (unit / "tmp/carplay_hook.log").write_text("hook loaded\nroute guidance: destination Main Street\n")
     (unit / "tmp/pcm4-db-settings-a").write_text("profile=256\n")
     (unit / "tmp/pcm4ac-page-health").write_text("result=ready\n")
+    (unit / "tmp/pcm4ac-hmi-input").write_text("PCM4INPUT1\nkeys=3 leaves=2 last_key=27 last_key_ms=900 last_leave_ms=1200\nEND1\n")
     dmdt = unit / "mnt/app/eso/bin/apps/dmdt"
     dmdt.parent.mkdir(parents=True, exist_ok=True)
     dmdt.write_text('#!/bin/sh\necho "dmdt $1 IPL=$IPL_CONFIG_DIR"\n[ "$1" != gs ] || sleep 30\n')
@@ -232,14 +233,15 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "t=60s no request 60s after the card appeared" in out and not (slot / "pcm4ac-kit").exists(), out
     checks.append("card without request")
 
-    # 4. Log card at boot: three snapshots with Collect's privacy.
+    # 4. Log card at boot: five snapshots (0.7.14: 1, 3, 5, 10, 15 min) with Collect's privacy.
     card("pcm4-log.txt")
     out = boot()
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
-    assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt", "hmi-log.txt",
+    assert names == ["callbacks-hook.txt", "display-060s.txt", "display-180s.txt", "display-300s.txt",
+                     "display-600s.txt", "display-900s.txt", "hmi-log.txt",
                      "hmi-threads-120s.txt", "runtime.txt", "snap-060s.txt", "snap-180s.txt", "snap-300s.txt",
-                     "startup-log.txt"], names
+                     "snap-600s.txt", "snap-900s.txt", "startup-log.txt"], names
     calls = (folder / "callbacks-hook.txt").read_text()
     assert "auto-deactivate skipped" in calls and "stale device-gone dropped id <id>" in calls, calls
     assert "Alice" not in calls and "460001234567890" not in calls and "Main Street" not in calls, calls
@@ -250,6 +252,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "(query stopped after 5s)" in shown and "sloginfo unavailable" in shown or "system log" in shown, shown
     snap = (folder / "snap-060s.txt").read_text()
     assert "profile=256" in snap and "pcm4-db-settings-b: absent" in snap and "result=ready" in snap, snap
+    assert "keys=3 leaves=2 last_key=27" in snap, snap  # 0.7.15 HMI input counts
     assert "HMI add-on jar" in snap and "wireless CarPlay v0." in snap and "not captured" in snap, snap
     assert "logging done" in out, out
     text = "".join(p.read_text() for p in folder.iterdir())
@@ -261,7 +264,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     dmdt.write_text('#!/bin/sh\necho "dmdt $1"\n')
     env = dict(env, PCM4_BOOTCARD_DMDT_SHA256=hashlib.sha256(dmdt.read_bytes()).hexdigest())
     flash = tree(unit)
-    checks.append("log card: 3 snapshots, privacy, callbacks/hook, dmdt gc/gs bounded")
+    checks.append("log card: 5 snapshots to 15 min, privacy, callbacks/hook, dmdt gc/gs bounded")
 
     # 4b. 0.7.5 start-up trace. The ring loses its early lines at 30 s and has
     # later ones: startup-log.txt keeps every line once, in order, without
@@ -313,7 +316,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     out = boot(f'[ "$t" != 100 ] || mv "{slot}" "{work}/removed"\n')
     removed = work / "removed/pcm4ac-kit/bootlogs/boot-0001"
     assert (removed / "snap-060s.txt").is_file() and not (removed / "snap-180s.txt").exists()
-    assert "gone at 180s" in out and "gone at 300s" in out and not slot.exists(), out
+    assert "gone at 180s" in out and "gone at 900s" in out and not slot.exists(), out
     shutil.rmtree(work / "removed")
     checks.append("removed before 3 min")
 
@@ -326,7 +329,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     assert "t=120s pcm4-log.txt found but the card is read-only: no logs" in out, out
     assert not (slot / "pcm4ac-kit").exists() and not (gate / "staged").exists(), out
     out = boot(mount=f'[ "$1" = "{slot}" ] && chmod 755 "$1"\n')
-    assert "logging done" in out and (slot / "pcm4ac-kit/bootlogs/boot-0001/snap-300s.txt").is_file(), out
+    assert "logging done" in out and (slot / "pcm4ac-kit/bootlogs/boot-0001/snap-900s.txt").is_file(), out
     assert "retrying" not in out, out
     shutil.rmtree(slot / "pcm4ac-kit")
     # 0.6.14: read-only at boot, writable at 90 s (as on the CN unit): the
@@ -339,7 +342,7 @@ def main(card, firmware, stock, work, upgrade_from=None):
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     assert "logging done" in out and not (gate / "staged").exists(), out
     names = sorted(p.name for p in folder.iterdir())
-    assert "snap-060s.txt" in names and "display-060s.txt" in names and "snap-300s.txt" in names, names
+    assert "snap-060s.txt" in names and "display-060s.txt" in names and "snap-900s.txt" in names, names
     # The request removed while waiting: given up, nothing written.
     shutil.rmtree(slot / "pcm4ac-kit")
     slot.chmod(0o555)
@@ -452,6 +455,7 @@ def boot_gating(repo, work):
                       f"{max(took):.2f}s, runtime at once, one detached pcm4-bootcard")
     print("PASS boot.sh: " + "; ".join(checks))
     lsd_gating(work)
+    lsd_nav_wait(work)
 
 
 def lsd_hook(unit):
@@ -533,6 +537,40 @@ def lsd_gating(work):
     print("PASS lsd.sh: " + "; ".join(checks))
 
 
+def lsd_nav_wait(work):
+    """0.7.18: the Navigation start wait lines that replace the stock
+    WAIT_FOR_MAP_AVAILABLE=20000 line of the wired lsd.sh: the option is set
+    once, to 3000|5000|10000 from nav-wait.conf, else to the stock 20000."""
+    from package_region import LSD_NAV_WAIT
+    text = LSD_NAV_WAIT.decode()
+    assert text.count("/mnt/persist/pcm4-wireless/nav-wait.conf") == 3 and text.count("-DWAIT_FOR_MAP_AVAILABLE=") == 1
+    checks = []
+    cases = {None: 20000, "ms=3000\n": 3000, "ms=5000\n": 5000, "ms=10000\n": 10000, "ms=3000": 3000,
+             "ms=4000\n": 20000, "ms=20000\n": 20000, "": 20000, "ms=3000;touch x\n": 20000, "ms=3000 x\n": 20000,
+             "seconds=3\n": 20000, "ms=$(touch x)\n": 20000, "ms=3000\nms=5000\n": 3000, "dir": 20000, "unreadable": 20000}
+    for i, (body, want) in enumerate(cases.items()):
+        unit = work / f"navwait-{i}"
+        state = unit / "mnt/persist/pcm4-wireless"
+        state.mkdir(parents=True)
+        conf = state / "nav-wait.conf"
+        if body == "dir":
+            conf.mkdir()
+        elif body == "unreadable":
+            conf.write_text("ms=3000\n"); conf.chmod(0)
+        elif body is not None:
+            conf.write_text(body)
+        lsd = unit / "lsd.sh"
+        lsd.write_text('VMOPTIONS="-Xstock"\n' + text.replace("/mnt/persist", f"{unit}/mnt/persist")
+                       + 'echo "VMOPTIONS=$VMOPTIONS"\n')
+        result = subprocess.run(["sh", str(lsd)], cwd=unit, text=True, capture_output=True, timeout=10)
+        if body == "unreadable" and os.geteuid() == 0:
+            want = 3000   # root reads it anyway
+        assert result.returncode == 0 and result.stdout == f"VMOPTIONS=-Xstock -DWAIT_FOR_MAP_AVAILABLE={want}\n", (body, result)
+        assert result.stderr == "" and not (unit / "x").exists(), (body, result)
+        checks.append(f"{body!r}: {want}")
+    print("PASS lsd.sh navigation wait: " + "; ".join(checks))
+
+
 def alt_main(card, firmware, stock, work, upgrade_from=None):
     """0.6.7: an Alt Screen only unit (carplay.sh alt-only): the wired copy in
     /mnt/app/root/pcm4-bootcard, no wireless; no card, card without a
@@ -577,6 +615,9 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     lsd = unit / "mnt/app/eso/hmi/lsd/lsd.sh"
     assert (copy / "pcm4-bootcard.sh").is_file() and (copy / "restore-kit/pcm4ac-kit/wired/action.sh").is_file()
     assert not root.exists() and lsd.read_bytes().endswith(LSD_WATCHER)
+    from package_region import LSD_NAV_WAIT
+    assert lsd.read_bytes().count(LSD_NAV_WAIT) == 1 and lsd.read_bytes().count(b"-DWAIT_FOR_MAP_AVAILABLE=") == 1, \
+        "0.7.18 navigation wait lines"
     assert (unit / "mnt/app/root/pcm4-projection/enabled").exists()
     rows = (copy / "payload.sha256").read_text().splitlines()
     for row in rows:
@@ -626,14 +667,14 @@ def alt_main(card, firmware, stock, work, upgrade_from=None):
     out = boot()
     folder = slot / "pcm4ac-kit/bootlogs/boot-0001"
     names = sorted(p.name for p in folder.iterdir())
-    assert "snap-300s.txt" in names and "display-300s.txt" in names and "logging done" in out, (names, out)
+    assert "snap-900s.txt" in names and "display-900s.txt" in names and "logging done" in out, (names, out)
     snap = (folder / "snap-060s.txt").read_text()
     assert "Alt Screen only (wired CarPlay, no wireless) v0." in snap and "the wired copy v0." in snap, snap
     assert "wireless CarPlay: not installed" in snap and "present /mnt/app/root/pcm4-projection/enabled" in snap, snap
     assert "HMI add-on jar: this version" in snap and "result=ready" in snap, snap
     assert "pcm4-wireless/" not in snap and "trial.pending" not in snap, snap
     assert tree(unit) == flash
-    checks.append("log card: 3 snapshots, wireless sections skipped")
+    checks.append("log card: 5 snapshots, wireless sections skipped")
     card_files("pcm4-restore.txt")
     out = boot()
     assert not (slot / "pcm4-restore.txt").exists() and (slot / "pcm4-restore-done.txt").is_file(), out

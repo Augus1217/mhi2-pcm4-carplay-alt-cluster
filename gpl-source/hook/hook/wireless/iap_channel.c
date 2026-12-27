@@ -28,9 +28,14 @@
  *        CFDictionarySetCString 0x56b40/0x56b7c passes key directly to
  *        CFDictionarySetValue).
  *   6. disableBluetooth safety gate: allows stock disableBluetooth ONLY once
- *      the worker is live for this session, loopback daemon is connected, >=1
- *      outbound iAPSendMessage completed with status=0, and >=1 inbound phone
- *      payload has been received. Otherwise suppresses so BT RFCOMM stays alive.
+ *      the worker is live for this session, loopback daemon is connected and
+ *      >=1 inbound phone iAP2 payload has arrived over Wi-Fi (iAPChannel or
+ *      DataStream 130), i.e. the phone has left Bluetooth. Until then it is
+ *      deferred so BT RFCOMM stays alive (old iOS keeps iAP2 on Bluetooth).
+ *      Stock disableBluetooth puts the BT stack in CarPlay mode (disconnects
+ *      every BT device, refuses new ones, telephone NAD -> data), which is
+ *      what lets the cluster phone page show CarPlay (0.7.13). A hold
+ *      during a Bluetooth call was tried in 0.7.14 and removed before release.
  */
 #define _POSIX_C_SOURCE 200809L
 #include "iap_channel.h"
@@ -54,6 +59,19 @@
 #include <unistd.h>
 
 DEFINE_LOG_MODULE(IAPCH);
+
+/* 0.7.14: Now Playing gate (wireless/receiver_bridge/now_playing.c, same
+ * library; weak so IAPCH host tests link without it). */
+extern void now_playing_session(int open) __attribute__((weak));
+
+/* Now Playing lines for /tmp/carplay_hook.log; the bridge has no logger. */
+void cp_np_log_line(const char *line)
+{
+    static const char *np_module = "NP";
+    (void)np_module;
+    (void)line;
+    LOG_WARN(np_module, "%s", line);
+}
 
 #define IAP_MAX_FRAME_PLAIN  16384u
 #define IAP_MAX_PACKAGE      (4u * 1024u * 1024u)
@@ -352,6 +370,29 @@ static void log_setup_request(const void *request)
              feats, streams, build, model, source);
 }
 
+/* 0.7.14: 1 when the SETUP request carries a stream of this type. */
+static int request_has_stream_type(const void *request, int64_t wanted)
+{
+    const void *array;
+    long n, i;
+    int found = 0;
+    if (!request || icf.type(request) != icf.dict_type()) return 0;
+    array = setup_get(request, "streams");
+    if (!array || icf.type(array) != icf.array_type()) return 0;
+    void *key = icf.string(NULL, "type", 0x08000100);
+    if (!key) return 0;
+    n = icf.arr_count(array);
+    for (i = 0; i < n && i < 8 && !found; ++i) {
+        const void *stream = icf.arr_at(array, i);
+        int err = 0;
+        if (stream && icf.type(stream) == icf.dict_type() &&
+            icf.dict_i64(stream, key, &err) == wanted && !err)
+            found = 1;
+    }
+    icf.release(key);
+    return found;
+}
+
 static int array_contains_str(const void *arr, const char *needle)
 {
     if (!arr || icf.type(arr) != icf.array_type()) return 0;
@@ -476,7 +517,7 @@ static void iap_send_completion(int status, void *response, void *ctx)
         if (g_ch.active && g_ch.daemon_connected && g_ch.daemon_conn_gen == conn_gen) {
             if (g_ch.tx_ok_count < UINT32_MAX) g_ch.tx_ok_count++;
             if (g_ch.pending_disable_bt && g_ch.rx_from_phone_count > 0) {
-                wake_worker_locked();
+                wake_worker_locked();  /* rx alone is enough from 0.7.13 */
             }
         }
         pthread_mutex_unlock(&g_lock);
@@ -711,6 +752,7 @@ static void *iap_channel_worker(void *arg)
         uint8_t drain_buf[4096];
         uint32_t bt_flags = 0, bt_tx = 0, bt_rx = 0;
         void *bt_qual = NULL, *bt_params = NULL;
+        int bt_due = 0;
 
         pthread_mutex_lock(&g_lock);
         stop = g_ch.stop || !g_ch.active || g_ch.generation != gen;
@@ -738,8 +780,21 @@ static void *iap_channel_worker(void *arg)
             if (daemon_fd >= 0 && g_ch.rx_len > 0) {
                 drain_len = rx_ring_pop_locked(drain_buf, sizeof(drain_buf));
             }
-            if (g_ch.pending_disable_bt && g_ch.daemon_connected &&
-                g_ch.tx_ok_count > 0 && g_ch.rx_from_phone_count > 0) {
+            /* 0.7.13: the phone's iAP2 bytes arriving over Wi-Fi (iAPChannel or
+             * DataStream 130) prove it left Bluetooth; tx is not required, as
+             * DataStream 130 sends no iAPSendMessage events and a daemon
+             * reconnect resets the count. */
+            bt_due = g_ch.pending_disable_bt && g_ch.daemon_connected &&
+                     g_ch.rx_from_phone_count > 0;
+        }
+        pthread_mutex_unlock(&g_lock);
+        if (stop) break;
+
+        if (bt_due) {
+            pthread_mutex_lock(&g_lock);
+            if (!g_ch.stop && g_ch.active && g_ch.generation == gen &&
+                g_ch.pending_disable_bt && g_ch.daemon_connected &&
+                g_ch.rx_from_phone_count > 0) {
                 replay_bt = 1;
                 g_ch.pending_disable_bt = 0;
                 bt_flags = g_ch.disable_bt_flags;
@@ -750,9 +805,8 @@ static void *iap_channel_worker(void *arg)
                 bt_tx = g_ch.tx_ok_count;
                 bt_rx = g_ch.rx_from_phone_count;
             }
+            pthread_mutex_unlock(&g_lock);
         }
-        pthread_mutex_unlock(&g_lock);
-        if (stop) break;
 
         if (replay_bt) {
             int rc = kNotHandledErr;
@@ -768,8 +822,8 @@ static void *iap_channel_worker(void *arg)
             (void)rc;
             (void)bt_tx;
             (void)bt_rx;
-            LOG_INFO(LOG_MODULE,
-                     "replayed deferred disableBluetooth (iAPChannel proven daemon=1 tx=%u rx=%u rc=%d)",
+            LOG_WARN(LOG_MODULE,
+                     "replayed deferred disableBluetooth (iAP2 on Wi-Fi daemon=1 tx=%u rx=%u rc=%d)",
                      bt_tx, bt_rx, rc);
         }
 
@@ -1122,6 +1176,11 @@ void cp_iap_channel_on_setup_response(hook_setup_ctx_t *setup)
         cp_iap_channel_clear_staged(setup->session);
         return;
     }
+    /* 0.7.14: the main screen stream (110) is up: track data may go to SI. */
+    if (now_playing_session) {
+        pthread_once(&setup_str_once, resolve_setup_str_type);
+        if (request_has_stream_type(setup->request, 110)) now_playing_session(1);
+    }
 
     /* 1. Control SETUP: negotiate "iAPChannel" when phone proposes it. */
     void *k_feats = icf.string(NULL, "features", 0x08000100);
@@ -1295,7 +1354,7 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         dconn = g_ch.daemon_connected;
         tx_ok = g_ch.tx_ok_count;
         rx_cnt = g_ch.rx_from_phone_count;
-        ready = active && dconn && tx_ok > 0 && rx_cnt > 0;
+        ready = active && dconn && rx_cnt > 0;
         if (!ready && active) {
             drop_qual = g_ch.disable_bt_qual;
             drop_params = g_ch.disable_bt_params;
@@ -1313,6 +1372,7 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
         if (drop_params) icf.release(drop_params);
         if (new_qual) icf.release(new_qual);
         if (new_params) icf.release(new_params);
+        (void)tx_ok;  /* only logged; unused when ENABLE_LOGGING=0 */
 
         if (!ready) {
             LOG_WARN(LOG_MODULE,
@@ -1322,16 +1382,47 @@ void cp_iap_channel_on_control(hook_control_ctx_t *control)
             control->handled = 1;
             control->result = 0;
         } else {
-            LOG_INFO(LOG_MODULE,
-                     "allowing disableBluetooth (iAPChannel proven over Wi-Fi daemon=1 tx=%u rx=%u)",
+            LOG_WARN(LOG_MODULE,
+                     "allowing disableBluetooth (iAP2 on Wi-Fi daemon=1 tx=%u rx=%u)",
                      tx_ok, rx_cnt);
         }
     }
 }
 
+/* 0.7.14: the phone's TEARDOWN, beside the "phone SETUP" line, for the
+ * wireless->wired switch: whole session or the stream types (numbers only). */
+static void log_teardown(const void *request)
+{
+    char streams[96] = "";
+    long n, i;
+    if (!request) {
+        LOG_WARN(LOG_MODULE, "phone TEARDOWN: session end");
+        return;
+    }
+    if (icf.type(request) != icf.dict_type()) return;
+    pthread_once(&setup_str_once, resolve_setup_str_type);
+    const void *array = setup_get(request, "streams");
+    if (array && icf.type(array) == icf.array_type()) {
+        void *key = icf.string(NULL, "type", 0x08000100);
+        n = icf.arr_count(array);
+        for (i = 0; key && i < n && i < 8; ++i) {
+            const void *stream = icf.arr_at(array, i);
+            char item[24];
+            int err = 0;
+            int64_t type = -1;
+            if (stream && icf.type(stream) == icf.dict_type()) type = icf.dict_i64(stream, key, &err);
+            snprintf(item, sizeof(item), "%lld", err ? -1LL : (long long)type);
+            setup_append(streams, sizeof(streams), item);
+        }
+        if (key) icf.release(key);
+    } else snprintf(streams, sizeof(streams), "%s", array ? "not-array" : "none");
+    LOG_WARN(LOG_MODULE, "phone TEARDOWN: streams=[%s]", streams);
+}
+
 void cp_iap_channel_teardown(void *session, void *request)
 {
     int full_teardown = (request == NULL);
+    if (session && cp_dio_owner_is_wireless() && icf_init()) log_teardown(request);
     int scoped_130 = 0;
     if (!full_teardown && request && icf_init()) {
         void *k_streams = icf.string(NULL, "streams", 0x08000100);
@@ -1376,6 +1467,7 @@ void cp_iap_channel_teardown(void *session, void *request)
         return;
     }
 
+    if (now_playing_session) now_playing_session(0);
     pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
     if (!session || g_negotiated_session == session) {

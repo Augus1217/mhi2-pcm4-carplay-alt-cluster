@@ -179,6 +179,22 @@ int main(int argc, char **argv)
             assert(s.np_track == 0x128d5cu && s.np_playback == 0x128cdcu && s.np_elapsed == 0x128cacu);
             assert(s.np_track_payload == 0x128da4u && s.np_playback_payload == 0x128d24u);
             assert(s.np_resolve_listener == 0x129f50u);
+            assert(s.cn_family);
+        }
+        /* MU0818 (12acacae): MU0815 code rebuilt (manager 0x568 bytes). */
+        if (eq && strncmp(label, "MU0818", (size_t)(eq - label)) == 0) {
+            assert(s.dio_manager_vptr == 0x1a4560u);
+            assert(s.init_fn == 0x17246cu && s.manager_new_size == 0x568u);
+            assert(s.iface_caller == 0x15d99cu && s.iface_prop == 0x19721cu);
+            assert(s.stop_airplay_fn == 0x155fb4u);
+            assert(s.prop_signal_entry == 0x176c24u && s.prop_dtor_release == 0x15be78u);
+            assert(s.si_svc_vtable == 0x1a4b20u && s.si_svc_notify_slot == 0x1a4b80u);
+            assert(s.si_loc_primary_slot == 0x1a533cu && s.si_loc_secondary_slot == 0x1a5350u);
+            assert(s.si_loc_primary_fn == 0x1792f8u);
+            assert(s.np_track == 0x12a46cu && s.np_playback == 0x12a3ecu && s.np_elapsed == 0x12a3bcu);
+            assert(s.np_track_payload == 0x12a4b4u && s.np_playback_payload == 0x12a434u);
+            assert(s.np_resolve_listener == 0x12a9f0u);
+            assert(s.cn_family);
         }
         /* MU1101 (17bde898): MU1394 code relinked, same
          * vtables; only the now-playing row differs from ER. */
@@ -190,6 +206,41 @@ int main(int argc, char **argv)
             assert(s.np_track == 0x1240ccu && s.np_playback == 0x12404cu && s.np_elapsed == 0x12401cu);
             assert(s.np_track_payload == 0x124114u && s.np_playback_payload == 0x124094u);
             assert(s.np_resolve_listener == 0x123a6cu);
+            assert(!s.cn_family);
+        }
+
+        /* 0.7.15: telephony getters/queues (np_elapsed - 0x38/0x80/0xb8/0x100). */
+        {
+            static const struct { const char *label; uint32_t elapsed; } tel[] = {
+                {"MU1476", 0x125e88u}, {"MU1502", 0x125e88u}, {"MU1394", 0x128b04u},
+                {"MU1101", 0x12401cu}, {"MU0815", 0x127a40u}, {"MU0816", 0x128cacu},
+                {"MU0818", 0x12a3bcu},
+            };
+            size_t t;
+            for (t = 0; eq && t < sizeof(tel) / sizeof(tel[0]); ++t) {
+                if (strncmp(label, tel[t].label, (size_t)(eq - label)) != 0 ||
+                    strlen(tel[t].label) != (size_t)(eq - label)) continue;
+                assert(s.np_elapsed == tel[t].elapsed);
+                assert(s.tel_phone_payload == tel[t].elapsed - 0x38u);
+                assert(s.tel_phone == tel[t].elapsed - 0x80u);
+                assert(s.tel_call_payload == tel[t].elapsed - 0xb8u);
+                assert(s.tel_call == tel[t].elapsed - 0x100u);
+                printf("PASS %-10s tel=0x%06x/%06x/%06x/%06x\n", tel[t].label,
+                       s.tel_phone_payload, s.tel_phone, s.tel_call_payload, s.tel_call);
+                /* A changed getter word leaves telephony off and the rest valid. */
+                {
+                    struct dio_symbols bad;
+                    uint8_t *word = img.buf + img.rx_off + (s.tel_call_payload - img.rx_va) + 8u;
+                    uint8_t keep = word[0];
+                    word[0] ^= 0x04u;
+                    assert(dio_symbols_resolve_from(img.buf + img.rx_off, img.rx_va, img.rx_sz,
+                                                    img.buf + img.rw_off, img.rw_va, img.rw_sz,
+                                                    elf_dynsym_lookup, &img, &bad));
+                    assert(bad.valid && bad.np_track == s.np_track);
+                    assert(!bad.tel_phone_payload && !bad.tel_phone && !bad.tel_call_payload && !bad.tel_call);
+                    word[0] = keep;
+                }
+            }
         }
 
         /* Negative tests on first image */

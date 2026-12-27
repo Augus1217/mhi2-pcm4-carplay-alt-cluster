@@ -53,6 +53,19 @@ COMBI = "de/audi/tghu/navi/app/cluster/CombiBAPListener.class"
 NP_TRACK = "de/audi/app/terminalmode/hmi/CurrentPlayingTrackHandler.class"
 NP_FOCUS = "de/audi/app/terminalmode/combi/TerminalModeBapCombi$AudioStateListener.class"
 SDS_LISTENER = "de/audi/app/sdsmanager/SDSHMIListener.class"   # 0.6.16 pairing window (voice key)
+TEL_HANDLER = "de/audi/app/phone/core/terminalmode/TelTerminalModeHandler.class"   # 0.7.14 Bluetooth call flag
+SOURCE_CONTROLLER = "de/audi/app/media/source/SourceController.class"   # 0.7.14 iPod hold (PatchSrc)
+# 0.7.16: cluster song log (PatchNp): the cluster audio module and its focus handler.
+NP_CLUSTER = ("de/audi/app/combi/bap/app/audio/AbstractAppConnectorAudio.class",
+              "de/audi/app/combi/bap/app/audio/AudioApplicationInFocusHandler.class")
+# 0.7.17: cluster skip into CarPlay, CN-family HMI (PatchSkip): the stock class
+# that registers the listener, and the listener. Both or neither.
+CARPLAY_SKIP = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi.class",
+                "local/pcm4/Pcm4acCarplaySkip.class")
+# 0.7.19: the cluster's CarPlay source for a wireless session (PatchActivating): the stock
+# listener that sends it and the helper. Both or neither.
+CLUSTER_SOURCE = ("de/audi/app/terminalmode/combi/TerminalModeBapCombi$ActiveDeviceStateListener.class",
+                  "local/pcm4/Pcm4acClusterSource.class")
 # 0.6.15: boot audio hand-back (PatchBootAudio).
 LASTMODE = "de/audi/atip/startup/LastmodeHandler.class"
 BOOT_AUDIO = "local/pcm4/Pcm4acBootAudio.class"
@@ -65,7 +78,7 @@ ZOOM_STRINGS = (b"changeMapZoomLevel", b"zoomDirection", b"/tmp/pcm4-cluster-zoo
 REGION_KEYS = {
     "region", "label", "train", "mu", "card_name", "feature", "base_card", "base_card_sha256",
     "factory_btstack_sha256", "factory_si_sha256", "factory_si_known_patched_sha256",
-    "factory_libairplay_sha256", "stock_dio_sha256", "wired_dio_sha256", "airplay_profile_sha256", "region_si_sha256", "si_layout", "si_handler_kick",
+    "factory_libairplay_sha256", "stock_dio_sha256", "wired_dio_sha256", "airplay_profile_sha256", "base_si_sha256", "region_si", "region_si_sha256", "si_layout", "si_handler_kick",
     "region_btstack", "region_btstack_sha256", "aac", "si_state18_release", "boot_audio_handback", "touch_second_finger",
     "iap2_align", "iap2_cfg", "iap2_cfg_stock_sha256", "iap2_driver_sha256", "hotspot_iface", "vdata_port",
     "alt_screen_wireless", "markers", "wired_lib", "wired_lib_sha256", "wired_lib_base_sha256",
@@ -296,6 +309,21 @@ def pinned(conf, key, sha_key=None):
     return data
 
 
+def si_image(data):
+    """0.7.16: the wireless SI image must carry the iAP1 trigger hook.
+
+    The patcher's trampoline for it is the only code in the SIHX cave (the last
+    page of the file) that loads adapter slot +32. libsi_adapter.so holds the
+    iAP1 launch flag back during wireless CarPlay, which is only safe with
+    this hook, so an image without it is refused here."""
+    cave = arm_elf(data, "smartphone_integrator", ())[-0x1000:]
+    hook = bytes.fromhex("20c09ce5")  # ldr r12, [r12, #32]
+    if len(data) % 0x1000 or cave[:4] != b"SIHX" or not any(
+            cave[at:at + 4] == hook for at in range(0x100, 0x1000, 4)):
+        raise ValueError("smartphone_integrator: not a wireless SI image with the iAP1 trigger hook.")
+    return data
+
+
 def region_config(name):
     conf = load_conf(REGIONS / f"{name}.conf", REGION_KEYS)
     if conf["region"] != name:
@@ -400,7 +428,9 @@ def package(region, output):
                 for line in files[PREFIX + "factory.sha256"][0].decode().splitlines()]
         old_entry = files[PREFIX + "factory.sha256"]
         files[PREFIX + "factory.sha256"] = (("\n".join(rows) + "\n").encode(),) + tuple(old_entry[1:])
-    for name, key in (("wireless/smartphone_integrator", "region_si_sha256"),
+    # 0.7.16: the base card still carries the first wireless SI image of its
+    # region (base_si_sha256); the card gets region_si (below).
+    for name, key in (("wireless/smartphone_integrator", "base_si_sha256"),
                       ("wireless/dio_manager", "stock_dio_sha256"),
                       ("airplay210.profile", "airplay_profile_sha256")):
         if digest(files[PREFIX + name][0]) != conf[key]:
@@ -414,7 +444,11 @@ def package(region, output):
             b"nvmedia AAC-LC ready", b"two-finger touch: dio_manager touch report layout matches",
             b"voice input: Opus limited to the stock voice rate")),
         PREFIX + "wireless/libsi_adapter.so": arm_elf(pinned(shared, "si_adapter"), "libsi_adapter.so", (
-            b"[si-settle] device=", b"receiver exited before SI cleanup began; releasing state 18 now")),
+            b"[si-settle] device=", b"receiver exited before SI cleanup began; releasing state 18 now",
+            b"si iap1: held=")),
+        # 0.7.16: region-built SI image (gpl-source/patchers/si_wireless_patcher.py on the
+        # stock file; MU1502 by derive_mu1502_si.py), with the iAP1 trigger hook.
+        PREFIX + "wireless/smartphone_integrator": si_image(pinned(conf, "region_si")),
         PREFIX + "pcm4-vdata": arm_elf(pinned(shared, "vdata"), "pcm4-vdata", ()),
         PREFIX + "pcm4-iap2-vehicle": arm_elf(pinned(shared, "iap2_vehicle"), "pcm4-iap2-vehicle", ()),
         PREFIX + "pcm4-exlap-probe": arm_elf(pinned(shared, "exlap_probe"), "pcm4-exlap-probe", ()),
@@ -523,6 +557,30 @@ def package(region, output):
         raise ValueError(f"The wired add-on and boot_audio_handback disagree: {sorted(boot)}")
     # 0.6.16: the pairing window hooks the voice key (SDSHMIListener), every profile.
     hooked = {SERVICE_MANAGER, BTDSI, BUSY, COMBI, NP_TRACK, NP_FOCUS, SDS_LISTENER} | ({LASTMODE} if boot else set())
+    # 0.7.14: the phone app's TelTerminalModeHandler (PatchTel), every profile from this jar on.
+    with ZipFile(BytesIO(jar_path.read_bytes())) as built:
+        if TEL_HANDLER in built.namelist():
+            hooked.add(TEL_HANDLER)
+        # 0.7.14: the media app's SourceController (PatchSrc, iPod hold during wireless CarPlay).
+        if SOURCE_CONTROLLER in built.namelist():
+            hooked.add(SOURCE_CONTROLLER)
+        # 0.7.16: both cluster classes or neither (PatchNp).
+        cluster = set(NP_CLUSTER) & set(built.namelist())
+        if len(cluster) == 1:
+            raise ValueError(f"The wired add-on has only one PatchNp class: {sorted(cluster)}")
+        hooked |= cluster
+        # 0.7.17: both skip classes or neither (PatchSkip).
+        skip = set(CARPLAY_SKIP) & set(built.namelist())
+        if len(skip) == 1:
+            raise ValueError(f"The wired add-on has only one PatchSkip class: {sorted(skip)}")
+        if skip:
+            hooked.add(CARPLAY_SKIP[0])
+        # 0.7.19: both cluster source classes or neither (PatchActivating).
+        source = set(CLUSTER_SOURCE) & set(built.namelist())
+        if len(source) == 1:
+            raise ValueError(f"The wired add-on has only one PatchActivating class: {sorted(source)}")
+        if source:
+            hooked.add(CLUSTER_SOURCE[0])
     jar_digest, manifest_digest = replace_callback(files, jar_path, hooked, helpers)
     record["addon_jar_sha256"] = jar_digest
     record["manifest_sha256"] = manifest_digest
@@ -793,12 +851,32 @@ if [ -f {WATCHER_DIR}/pcm4-bootcard.sh ] && [ -d /ramdisk/var/run ] && mkdir /ra
 	fi
 fi
 """.encode()
+# The 0.6.7-0.7.17 lsd.sh (v0.4.2 + LSD_WATCHER): installed on cars now, so a known variant.
+WIRED_LSD_0617 = "a6609df058807e06f213060e6650fc81875f342ae651709cd730f9ea56b0a94f"
+# 0.7.18: Navigation start wait (settings page -> keeper -> nav-wait.conf). The stock HMI
+# start-up waits up to WAIT_FOR_MAP_AVAILABLE ms for navigation before it starts the rest of
+# the HMI; the stock lsd.sh sets it to 20000 once. That line is replaced by these, which set
+# it once to the kept value (else 20000); navigation still loads after a shorter wait.
+STOCK_NAV_WAIT = b'VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=20000"\n'
+LSD_NAV_WAIT = b"""# PCM4 (0.7.18): Navigation start wait from the CarPlay settings page (stock 20000 ms).
+# No file, an unreadable file or any other value: stock. Built-ins only.
+PCM4_NAV_WAIT=20000
+if [ -f /mnt/persist/pcm4-wireless/nav-wait.conf ] && [ -r /mnt/persist/pcm4-wireless/nav-wait.conf ]; then
+	PCM4_NAV_CONF=
+	{ read PCM4_NAV_CONF; } 2>/dev/null < /mnt/persist/pcm4-wireless/nav-wait.conf
+	case "$PCM4_NAV_CONF" in
+	ms=3000|ms=5000|ms=10000) PCM4_NAV_WAIT=${PCM4_NAV_CONF#ms=} ;;
+	esac
+fi
+VMOPTIONS="$VMOPTIONS -DWAIT_FOR_MAP_AVAILABLE=$PCM4_NAV_WAIT"
+"""
 
 
 def replace_wired_lsd(files, record):
     """v0.6.7: the wired lsd.sh (the wired package) also starts
-    the installed boot-time SD card check, after the j9 start. The v0.4.2
-    wired lsd.sh stays a known variant, so an installed one is an upgrade."""
+    the installed boot-time SD card check, after the j9 start. 0.7.18: it
+    also passes the kept Navigation start wait to the HMI. The v0.4.2 and the
+    0.6.7-0.7.17 wired lsd.sh stay known variants, so an installed one is an upgrade."""
     new = None
     path = FULL
     old, mode = files[path + WIRED_LSD]
@@ -806,7 +884,13 @@ def replace_wired_lsd(files, record):
         raise ValueError("The wired lsd.sh is not the v0.4.2 one.")
     if not old.endswith(b"\nfi\n") or b"pcm4-bootcard" in old:
         raise ValueError("The wired lsd.sh does not end with the j9 start.")
-    new = old + LSD_WATCHER
+    if digest(old + LSD_WATCHER) != WIRED_LSD_0617:
+        raise ValueError("The v0.4.2 lsd.sh with the watcher is not the 0.6.7-0.7.17 one.")
+    if old.count(STOCK_NAV_WAIT) != 1 or old.count(b"WAIT_FOR_MAP_AVAILABLE") != 1:
+        raise ValueError("The wired lsd.sh does not set the stock navigation wait once.")
+    new = old.replace(STOCK_NAV_WAIT, LSD_NAV_WAIT) + LSD_WATCHER
+    if new.count(b"-DWAIT_FOR_MAP_AVAILABLE=") != 1:
+        raise ValueError("The navigation wait is not set once.")
     new_digest = digest(new)
     files[path + WIRED_LSD] = (new, mode)
     manifest, mmode = files[path + "manifest"]
@@ -826,8 +910,9 @@ def replace_wired_lsd(files, record):
     lines = registry.decode().splitlines()
     if f"{WIRED_LSD_PATH}|{WIRED_LSD_BASE}" not in lines:
         raise ValueError("The wired installer does not know the v0.4.2 wired lsd.sh.")
-    if f"{WIRED_LSD_PATH}|{new_digest}" not in lines:
-        registry += f"{WIRED_LSD_PATH}|{new_digest}\n".encode()
+    for known in (WIRED_LSD_0617, new_digest):
+        if f"{WIRED_LSD_PATH}|{known}" not in lines:
+            registry += f"{WIRED_LSD_PATH}|{known}\n".encode()
     files[REGISTRY] = (registry, rmode)
 
 
@@ -921,7 +1006,10 @@ def identity_manifest(files, conf):
 # cn-p1502-mu1502, er-k5126-mu1394). The id names the conf, the card and the
 # universal card's profile folder and is written to the install record; no
 # script compares it, so a unit installed under an old id upgrades as before.
-UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101")
+# 0.7.14: mu0818 is the MU0815 code rebuilt; it differs from MU0815 in factory
+# btstack and SI, stock dio_manager, lsd.jxe and NvSS, and from MU0816 also in
+# libutil.
+UNIVERSAL = ("mu0815", "mu1476", "mu1502", "mu1394", "mu0816", "mu1101", "mu0818")
 SELECT = "pcm4-select/"
 SELECT_SCRIPTS = {"select.sh": "region-select.sh", "identity-check.sh": "identity-check.sh"}
 
@@ -1099,7 +1187,7 @@ wired CarPlay files) and removes the add-ons. Restart PCM once.
 - Restore factory firewall: the firewall only, then restart
 - Verify SD1 writes
 """
-UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101)
+UNIVERSAL_README = """# PCM4 wireless CarPlay v{version}: universal card (CN K0816 / MU0815, US K5186_1 / MU1476, CN P1502 / MU1502, ER K5126_1 / MU1394, MU0816, MU1101, MU0818)
 
 One SD card for six firmware profiles. Every PCM4 menu action first runs
 pcm4-select/select.sh on MMX. It hashes every file listed in each profile's

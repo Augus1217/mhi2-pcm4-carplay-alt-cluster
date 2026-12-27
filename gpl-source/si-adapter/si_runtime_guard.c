@@ -82,6 +82,20 @@ static int native_job_layout(si_read_memory read_memory, void *ctx,
     return 1;
 }
 
+/* 0.7.16: the patcher's iAP1 trigger trampoline is the only code in the cave
+ * that loads adapter slot +32 (ldr r12,[r12,#32]). Trampolines start at +0x100. */
+static int g_iap1_hook;
+static int cave_iap1_hook(si_read_memory read_memory, void *ctx, uint32_t cave_va) {
+    uint32_t words[64];
+    for (uint32_t off = 0x100u; off < 0x1000u; off += (uint32_t)sizeof(words)) {
+        if (!read_memory(ctx, cave_va + off, words, sizeof(words))) return 0;
+        for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); ++i)
+            if (words[i] == (0xe59cc000u | SI_SLOT_OFF_IAP1)) return 1;
+    }
+    return 0;
+}
+int si_guard_iap1_hook(void) { return g_cave_valid && g_iap1_hook; }
+
 static int pcm4_mu1476_header(const struct si_cave_header *h) {
     return h->controller_ptr == 0x1c7c90u && h->record_ctor == 0x16ae90u &&
            h->connect_fn == 0x1679ccu && h->publish == 0x1851e8u;
@@ -117,9 +131,19 @@ static int pcm4_mu1101_header(const struct si_cave_header *h) {
            h->connect_fn == 0x1679d4u && h->publish == 0x1851f0u;
 }
 
-/* The CN family (MU0815, MU0816): CN publish site and stopped-byte polarity. */
+/* MU0818 (train P0818, seen on a CN-market unit; 5.49.12 SR3): the MU0815 SI
+ * with functions reordered in the low text; controller code and call sites at
+ * the MU0815 addresses, data 8 bytes lower (controller pointer 0x1c6768). Same
+ * object layout, publish site and stopped-byte test (kick 0x17f960, callback
+ * 0x180078), so the CN state-18 release applies. */
+static int pcm4_mu0818_header(const struct si_cave_header *h) {
+    return h->controller_ptr == 0x1c6768u && h->record_ctor == 0x169e40u &&
+           h->connect_fn == 0x1669e8u && h->publish == 0x1842e0u;
+}
+
+/* The CN family (MU0815, MU0816, MU0818): CN publish site and stopped-byte polarity. */
 static int pcm4_cn_family_header(const struct si_cave_header *h) {
-    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h);
+    return pcm4_mu0815_header(h) || pcm4_mu0816_header(h) || pcm4_mu0818_header(h);
 }
 
 static int pcm4_any_header(const struct si_cave_header *h) {
@@ -213,7 +237,9 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
     if (!native_job_layout(read_memory, ctx, &hdr, rx_lo, rx_hi, &dispatch_off, &job_slots))
         return 0;
     /* The image is immutable: a later check that reads another layout is a failure. */
+    int iap1_hook = cave_iap1_hook(read_memory, ctx, cave_va);
     if (g_cave_valid && (dispatch_off != g_dispatch_off || job_slots != g_job_slots ||
+                         iap1_hook != g_iap1_hook ||
                          memcmp(&hdr, &g_cave_hdr, sizeof(hdr)))) return 0;
     int cn = pcm4_cn_family_header(&hdr);
     uint32_t shift = (pcm4_mu0816_header(&hdr) || pcm4_mu1101_header(&hdr)) ? 8u : 0u;
@@ -221,6 +247,7 @@ int si_guard_candidate(si_read_memory read_memory, void *ctx) {
         return 0;
     g_dispatch_off = dispatch_off;
     g_job_slots = job_slots;
+    g_iap1_hook = iap1_hook;
     g_cave_hdr = hdr;
     g_cave_valid = 1;
     return 1;
@@ -236,7 +263,8 @@ int si_guard_is_pcm4(void) {
  * when the word is 1; callback 0x180ff8 stores 2), so reset_jobs never wedges
  * state 18 there and writing 1 would block the event: the A17/A20r5 release
  * is CN only. MU0816 is the MU0815 SI relinked (kick 0x17f968, same byte test
- * and callback 0x180080), so it counts as MU0815 here; MU1101 is
+ * and callback 0x180080), so it counts as MU0815 here, as does MU0818
+ * (MU0815 addresses, kick 0x17f960); MU1101 is
  * the US-family SI and does not. */
 int si_guard_is_pcm4_mu0815(void) {
     return g_cave_valid && pcm4_cn_family_header(&g_cave_hdr);
