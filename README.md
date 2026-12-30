@@ -39,7 +39,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 ## Features
 
 - **Wired CarPlay** with the cluster map and settings page: one card for every supported firmware (the card's **Install Alt Screen only**).
-- **Wireless CarPlay** (still a testing feature):
+- **Wireless CarPlay** (stable from 0.8.0, after many car tests):
   - uses the PCM's own Wi‑Fi and Bluetooth;
   - new iPhones pair through the voice key or the settings page; the car dials known phones automatically;
   - track info and Siri work over wireless;
@@ -68,7 +68,7 @@ Firmware not supported? Export it with the export tool and upload it to [Issues]
 
 ## Supported firmware
 
-All of these are covered by the one 0.8.0 universal card: wired CarPlay with the cluster map on every firmware, wireless CarPlay as a testing feature.
+All of these are covered by the one 0.8.0 universal card: wired CarPlay with the cluster map on every firmware, and wireless CarPlay.
 
 | Region | PCM4 firmware | Tested in a car |
 | --- | --- | --- |
@@ -89,15 +89,15 @@ All of these are covered by the one 0.8.0 universal card: wired CarPlay with the
 
 ## Download
 
-[Download v0.7.12][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
+[Download v0.8.0][wireless-release]: one universal SD card that picks the matching firmware profile by itself. The release has `INSTALL.html`, a log card and a restore card.
 
 - **Wired only:** select **Install Alt Screen only**: wired CarPlay, the cluster map and the settings page, no wireless.
 - **Wired + wireless:** select **Install or upgrade CarPlay**.
 
-> [!WARNING]
-> **Wireless CarPlay is still a testing feature. Use it with caution.**
+> [!IMPORTANT]
+> **Wireless CarPlay is considered stable from 0.8.0**, after many drives on the car-tested firmware versions in the table above.
 > - It changes system files on the PCM (Bluetooth and CarPlay services, firewall).
-> - EU (MU1394) has never run wireless in a car.
+> - EU (MU1394) and MU1302 have never run wireless in a car.
 > - Until a wireless session is confirmed, every restart falls back to wired CarPlay.
 > - Make sure you can open the GEM and know how to restore stock before installing.
 > - If you only want the cluster map, use **Install Alt Screen only**.
@@ -272,5 +272,5 @@ attribution. Third-party notices and licenses still apply. This license grants
 no rights to Porsche, Harman, Apple or QNX firmware, libraries or OEM classes.
 
 [latest-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/latest
-[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.7.12
+[wireless-release]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/tag/v0.8.0
 [export-tool]: https://github.com/CorsairCat/mhi2-pcm4-carplay-alt-cluster/releases/download/v0.4.2/pcm4-export-porting-tool-v0.4.2-sd.zip
